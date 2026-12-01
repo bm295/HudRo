@@ -7,6 +7,14 @@
   </div>
   <button type="button" class="iconButton" title="Làm mới" aria-label="Làm mới" (click)="load()" [disabled]="busy">↻</button>
 </header>
+<p role="status">
+  {{ api.offline ? 'Offline — saved data. New orders and their items are stored on this device.' : 'Connected' }}
+  @if (api.pending) { <span> · {{ api.pending }} local draft(s) awaiting synchronization.</span> }
+  @if (api.syncError) {
+    <span role="alert">{{ api.syncError }}</span>
+    <button type="button" (click)="discardDrafts()" [disabled]="busy">Discard local drafts</button>
+  }
+</p>
 
 @if (operations; as data) {
   <main class="layout">

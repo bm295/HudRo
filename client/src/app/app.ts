@@ -11,7 +11,7 @@ import { OperationsApi, OperationsView, OrderView } from './operations-api';
   styleUrl: './app.css'
 })
 export class App implements OnInit {
-  private readonly api = inject(OperationsApi);
+  readonly api = inject(OperationsApi);
   operations: OperationsView | null = null;
   tableId = '';
   guests = 2;
@@ -23,17 +23,31 @@ export class App implements OnInit {
     Served: 'Đã phục vụ', Paid: 'Đã thanh toán', Closed: 'Đã đóng'
   };
 
-  ngOnInit(): void { void this.load(); }
+  ngOnInit(): void {
+    void this.load();
+    window.addEventListener('online', () => { if (!this.busy) void this.load(); });
+    window.addEventListener('offline', () => { this.api.offline = true; });
+  }
 
   get availableTables() { return this.operations?.tables.filter(table => !table.activeOrderId) ?? []; }
 
   async load(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
     try {
       this.operations = await firstValueFrom(this.api.getOperations());
       if (!this.availableTables.some(table => table.id === this.tableId)) {
         this.tableId = this.availableTables[0]?.id ?? '';
       }
     } catch (error) { this.showError(error); }
+    finally { this.busy = false; }
+  }
+
+  async discardDrafts(): Promise<void> {
+    if (window.confirm('Discard all unsynchronized local drafts? This cannot be undone.')) {
+      this.api.discardDrafts();
+      await this.load();
+    }
   }
 
   async createOrder(): Promise<void> {

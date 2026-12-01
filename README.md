@@ -67,6 +67,11 @@ dotnet test --no-restore
 
 ### Notes
 
+- Offline use: visit the hosted app once while connected (HTTPS or localhost), then reload after the service worker installs. The app shell and last operations snapshot remain available offline.
+- New orders and their items can be saved as local drafts while disconnected. Existing server orders, kitchen transitions, and checkout require the API. Drafts synchronize on reconnect or refresh, with stable IDs preventing duplicate imports after a lost response.
+- Sync conflicts retain local drafts and display an error. Review the table/order before retrying; the discard button removes unsynchronized drafts with confirmation. Browser storage is device/profile specific; clearing it removes drafts. Use one active editing tab per device.
+- Offline snapshots may be stale. Server data still uses the in-memory store and resets on restart; this implementation does not add durable server persistence. Service worker caching is enabled for the hosted build, not the Angular development server.
+
 - The app uses an in-memory store, so data resets when the process stops.
 - Current sample seating is 52 seats, within the HudRo requirement of 40-60 seats.
 - The Angular UI is served from `wwwroot/`; the API endpoints are defined in `Program.cs`.

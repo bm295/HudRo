@@ -30,6 +30,32 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+// A client-generated identity makes retrying an offline draft safe after a lost response.
+app.MapPost("/api/offline-orders", (OfflineOrderRequest request, InMemoryFnbStore store) =>
+{
+  lock (store.Orders)
+  {
+    if (request.Id == Guid.Empty || request.Items is null ||
+        request.Items.Any(item => item.Quantity < 1 || !store.Menu.ContainsKey(item.MenuCode)) ||
+        request.Items.Select(item => item.MenuCode).Distinct().Count() != request.Items.Length)
+      return Results.BadRequest(new { error = "Invalid offline order." });
+    if (store.Orders.TryGetValue(request.Id, out var existing))
+      return existing.TableId == request.TableId && existing.Guests == request.Guests &&
+        existing.Items.Count == request.Items.Length &&
+        request.Items.All(item => existing.Items.TryGetValue(item.MenuCode, out var quantity) && quantity == item.Quantity)
+        ? Results.Ok(new { orderId = existing.Id })
+        : Results.Conflict(new { error = "This draft was already synchronized with different contents. Reload and review the server order." });
+    if (!store.Tables.TryGetValue(request.TableId, out var table) || request.Guests < 1 || request.Guests > table.Seats)
+      return Results.BadRequest(new { error = "Invalid table or guest count." });
+    if (store.Orders.Values.Any(order => order.TableId == request.TableId && order.Status != OrderStatus.Closed))
+      return Results.Conflict(new { error = "The table already has an active order. Offline draft retained for review." });
+    var draft = new Order(request.Id, request.TableId, request.Guests, DateTimeOffset.UtcNow);
+    foreach (var item in request.Items) draft.AddItem(OrderItem.Create(item.MenuCode, item.Quantity));
+    store.Orders.Add(draft.Id, draft);
+    return Results.Ok(new { orderId = draft.Id });
+  }
+});
+
 app.MapGet("/api/operations", async (
   InMemoryFnbStore store,
   ReportingApplicationService reportingService,
@@ -209,6 +235,8 @@ static OrderView ToOrderView(Order order, IReadOnlyDictionary<string, MenuItem> 
 }
 
 public sealed record CreateOrderRequest(string TableId, int Guests);
+public sealed record OfflineOrderItem(string MenuCode, int Quantity);
+public sealed record OfflineOrderRequest(Guid Id, string TableId, int Guests, OfflineOrderItem[] Items);
 public sealed record ChangeItemRequest(string MenuCode, int Quantity);
 public sealed record CheckoutRequest(PaymentMethod Method, Guid? CustomerId);
 public sealed record TableView(string Id, int Seats, Guid? ActiveOrderId, string? Status);

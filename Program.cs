@@ -1,3 +1,9 @@
+using DataStructures.Application.Search;
+using DataStructures.Infrastructure.Search;
+using DataStructures.Presentation;
+using DataStructures.Application.Assistant;
+using DataStructures.Infrastructure.Assistant;
+using System.Text.Json;
 using DataStructures.Application.DependencyInjection;
 using DataStructures.Application.Models;
 using DataStructures.Application.Order;
@@ -25,7 +31,55 @@ builder.Services.AddPaymentModule();
 builder.Services.AddLoyaltyModule();
 builder.Services.AddReportingModule();
 
+var assistantMode = builder.Configuration["Assistant:Mode"] ?? "Demo";
+if (assistantMode.Equals("Demo", StringComparison.OrdinalIgnoreCase))
+  builder.Services.AddSingleton<IAssistantModel, DemoAssistantModel>();
+else if (assistantMode.Equals("OpenAI", StringComparison.OrdinalIgnoreCase))
+{
+  if (string.IsNullOrWhiteSpace(builder.Configuration["Assistant:ApiKey"]) ||
+      string.IsNullOrWhiteSpace(builder.Configuration["Assistant:Model"]))
+    throw new InvalidOperationException("Configure Assistant:ApiKey and Assistant:Model for OpenAI mode.");
+  builder.Services.AddHttpClient<IAssistantModel, OpenAiAssistantModel>(client => client.Timeout = TimeSpan.FromSeconds(30));
+}
+else
+  throw new InvalidOperationException("Assistant:Mode must be Demo or OpenAI.");
+builder.Services.AddScoped<MenuAssistant>();
+
+var searchEnabled = builder.Configuration.GetValue<bool>("Search:Enabled");
+if (searchEnabled)
+{
+  builder.Services.AddOptions<SearchOptions>().Bind(builder.Configuration.GetSection("Search"))
+    .Validate(o => !string.IsNullOrWhiteSpace(o.ApiKey), "Configure Search:ApiKey.")
+    .Validate(o => o.Dimensions is > 0 and <= 3072 && !string.IsNullOrWhiteSpace(o.Model), "Invalid embedding configuration.")
+    .Validate(o => !string.IsNullOrWhiteSpace(o.Collection) &&
+      System.Text.RegularExpressions.Regex.IsMatch(o.Collection, "^[a-zA-Z0-9_-]+$"), "Invalid collection name.")
+    .Validate(o => Uri.TryCreate(o.QdrantUrl, UriKind.Absolute, out var uri) &&
+      (uri.Scheme == "http" || uri.Scheme == "https"), "Invalid Qdrant URL.")
+    .ValidateOnStart();
+  builder.Services.AddHttpClient<ITextEmbedding, OpenAiTextEmbedding>(client => client.Timeout = TimeSpan.FromSeconds(30));
+  builder.Services.AddHttpClient<IVectorRepository, QdrantVectorRepository>((services, client) => {
+    var options = services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SearchOptions>>().Value;
+    client.BaseAddress = new Uri(options.QdrantUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(30);
+    if (!string.IsNullOrWhiteSpace(options.QdrantApiKey)) client.DefaultRequestHeaders.Add("api-key", options.QdrantApiKey);
+  });
+  builder.Services.AddScoped<SemanticSearch>();
+}
+
 var app = builder.Build();
+if (searchEnabled) app.MapSemanticSearch();
+
+app.MapPost("/api/assistant/menu", async (AssistantRequest request, MenuAssistant assistant, CancellationToken ct) =>
+{
+  using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+  deadline.CancelAfter(TimeSpan.FromSeconds(60));
+  try { return Results.Ok(await assistant.RunAsync(request, deadline.Token)); }
+  catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+  catch (Exception ex) when (ex is InvalidDataException or JsonException or HttpRequestException or KeyNotFoundException)
+  { return Results.Problem("Assistant returned an invalid response or provider is unavailable.", statusCode: 502); }
+  catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+  { return Results.Problem("Assistant provider timed out.", statusCode: 504); }
+});
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -249,3 +303,6 @@ public sealed record OperationsView(
   IReadOnlyList<InventoryItem> Inventory,
   IReadOnlyList<OrderView> OpenOrders,
   ServiceSummaryResult Summary);
+
+// Entry point exposed for in-process HTTP integration tests.
+public partial class Program { }
